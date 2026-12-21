@@ -1,0 +1,20 @@
+# 前端依赖与构建
+node_modules/
+dist/
+*.tsbuildinfo
+
+# 后端缓存、虚拟环境与本地数据库
+__pycache__/
+*.py[cod]
+.venv/
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# 本地配置
+.env
+.env.*
+!.env.example
