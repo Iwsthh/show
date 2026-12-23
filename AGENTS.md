@@ -18,7 +18,7 @@
 
 ## 3. 启动命令
 
-以下为 D5–D6 初始化前端后的预计命令。当前为骨架版本，前端清单和脚本尚未创建。
+以下命令用于启动已初始化的前端。Vite 8 需要 Node.js 20.19+ 或 22.12+ 的受支持版本。
 
 ```sh
 cd frontend
@@ -26,7 +26,7 @@ npm install
 npm run dev
 ```
 
-预计使用 `npm run build` 验证生产构建。前端首次跑通后更新本节和 [README.md](README.md)。MVP 无后端启动命令，无需创建本地 `.env`。
+在 `frontend/` 运行 `npm run build` 验证生产构建，访问方式见 [README.md](README.md)。MVP 无后端启动命令，无需创建本地 `.env`。
 
 ## 4. 红线与禁区
 
