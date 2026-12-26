@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import PuppetFigure from './PuppetFigure.vue'
+import type { TechniqueId } from './techniques'
 import {
   anchorTravel,
   anchorY,
@@ -11,40 +12,85 @@ import {
   type Anchors,
 } from './stage'
 
-const props = defineProps<{ interactive: boolean }>()
-const anchors = defineModel<Anchors>('anchors', { required: true })
+const props = defineProps<{
+  interactive: boolean
+  anchors: Anchors
+  techniqueId: TechniqueId | null
+  offsetX: number
+  startingAnchors: Anchors
+  targets?: Partial<Anchors>
+  selectingGroup: boolean
+  groupSelection: readonly AnchorId[]
+  linkedAnchors: readonly AnchorId[]
+}>()
+const emit = defineEmits<{
+  anchorChange: [changes: Partial<Anchors>]
+  toggleGroupAnchor: [id: AnchorId]
+}>()
 const selectedAnchor = defineModel<AnchorId | null>('selectedAnchor', { required: true })
 const canvas = ref<SVGSVGElement | null>(null)
-const pose = computed(() => puppetPose(anchors.value))
-const drags = new Map<number, { id: AnchorId; startY: number; startValue: number }>()
+const walking = computed(() => props.techniqueId === 'walk')
+const pose = computed(() => puppetPose(props.anchors, props.techniqueId, props.offsetX))
+const markers = computed(() => strings.flatMap(({ id, x }) => {
+  const target = props.targets?.[id]
+  if (target === undefined) return []
+  return [{ id, x, startY: anchorY + props.startingAnchors[id] * anchorTravel, goalY: anchorY + target * anchorTravel }]
+}))
+const drags = new Map<number, {
+  ids: readonly AnchorId[]
+  startX: number
+  startY: number
+  startValue: number
+  axis: 'x' | 'y' | null
+}>()
 const keyboardSteps: Partial<Record<string, number>> = { ArrowUp: -0.1, ArrowDown: 0.1 }
 
-function stageY(event: PointerEvent) {
+function stagePoint(event: PointerEvent) {
   const matrix = canvas.value?.getScreenCTM()
   if (!matrix) return null
-  return new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse()).y
+  return new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse())
 }
 
-function setDisplacement(id: AnchorId, value: number) {
-  anchors.value = { ...anchors.value, [id]: clampDisplacement(value) }
+function movingAnchors(id: AnchorId) {
+  return props.linkedAnchors.includes(id) ? props.linkedAnchors : [id]
+}
+
+function toggleGroupAnchor(id: AnchorId) {
+  if (props.interactive && props.selectingGroup) emit('toggleGroupAnchor', id)
+}
+
+function setDisplacement(ids: readonly AnchorId[], value: number) {
+  if (!props.interactive) return
+  const nextValue = clampDisplacement(value)
+  const changes: Partial<Anchors> = {}
+  for (const id of ids) changes[id] = nextValue
+  emit('anchorChange', changes)
 }
 
 function startDrag(event: PointerEvent, id: AnchorId) {
-  if (!props.interactive || event.button !== 0 || [...drags.values()].some((drag) => drag.id === id)) return
-  const startY = stageY(event)
-  if (startY === null || !canvas.value) return
+  if (!props.interactive || props.selectingGroup || event.button !== 0) return
+  const ids = movingAnchors(id)
+  if ([...drags.values()].some(drag => drag.ids.some(anchor => ids.includes(anchor)))) return
+  const point = stagePoint(event)
+  if (!point || !canvas.value) return
 
   canvas.value.setPointerCapture(event.pointerId)
-  drags.set(event.pointerId, { id, startY, startValue: anchors.value[id] })
+  drags.set(event.pointerId, { ids, startX: point.x, startY: point.y, startValue: props.anchors[id], axis: walking.value && ids.length > 1 ? null : 'y' })
   selectedAnchor.value = id
 }
 
 function moveDrag(event: PointerEvent) {
   const drag = drags.get(event.pointerId)
   if (!drag) return
-  const y = stageY(event)
-  if (y === null) return
-  setDisplacement(drag.id, drag.startValue + (y - drag.startY) / anchorTravel)
+  const point = stagePoint(event)
+  if (!point) return
+  const dx = point.x - drag.startX
+  const dy = point.y - drag.startY
+  if (drag.axis === null) {
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < 2) return
+    drag.axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y'
+  }
+  setDisplacement(drag.ids, drag.startValue + (drag.axis === 'x' ? -dx : dy) / anchorTravel)
 }
 
 function stopDrag(event: PointerEvent) {
@@ -53,18 +99,31 @@ function stopDrag(event: PointerEvent) {
 
 function moveWithKeyboard(event: KeyboardEvent, id: AnchorId) {
   if (!props.interactive) return
-  const step = keyboardSteps[event.key]
+  if (props.selectingGroup) {
+    if (event.key === ' ' || event.key === 'Enter') {
+      event.preventDefault()
+      toggleGroupAnchor(id)
+    }
+    return
+  }
+  const ids = movingAnchors(id)
+  let step = keyboardSteps[event.key]
+  if (walking.value && ids.length > 1) {
+    if (event.key === 'ArrowRight') step = -0.1
+    if (event.key === 'ArrowLeft') step = 0.1
+  }
   if (step === undefined && event.key !== 'Home' && event.key !== 'End') return
 
   event.preventDefault()
   selectedAnchor.value = id
-  const nextValue = step === undefined ? (event.key === 'Home' ? 1 : -1) : anchors.value[id] + step
-  setDisplacement(id, nextValue)
+  const nextValue = step === undefined ? (event.key === 'Home' ? 1 : -1) : props.anchors[id] + step
+  setDisplacement(ids, nextValue)
 }
 
 watch([() => props.interactive, selectedAnchor], ([interactive, selected]) => {
   if (!interactive || selected === null) drags.clear()
 })
+watch([() => props.linkedAnchors, () => props.selectingGroup], () => drags.clear())
 </script>
 
 <template>
@@ -131,7 +190,7 @@ watch([() => props.interactive, selectedAnchor], ([interactive, selected]) => {
       <use href="#stage-wing" transform="translate(800) scale(-1 1)" />
       <path d="M0 470h800v60H0Z" fill="url(#stage-floor)" />
       <path d="M0 470h800m-800 16h800m-800 21h800M155 470l-88 60m178-60-47 60m359-60 47 60m43-60 88 60" stroke="#f1c68d" stroke-opacity=".29" />
-      <ellipse cx="400" cy="463" rx="82" ry="11" fill="#825838" opacity=".16" />
+      <ellipse :cx="400 + offsetX" cy="463" rx="82" ry="11" fill="#825838" opacity=".16" />
       <path d="M147 116h506" fill="none" stroke="#b2926c" stroke-opacity=".44" stroke-dasharray="2 6" />
     </g>
 
@@ -139,7 +198,7 @@ watch([() => props.interactive, selectedAnchor], ([interactive, selected]) => {
       <line
         v-for="{ id, x } in strings"
         :key="id"
-        :class="{ 'is-selected': selectedAnchor === id }"
+        :class="{ 'is-selected': selectedAnchor === id, 'is-grouped': groupSelection.includes(id) }"
         :x1="x"
         :y1="anchorY + anchors[id] * anchorTravel"
         :x2="pose.attachment(id).x"
@@ -149,21 +208,30 @@ watch([() => props.interactive, selectedAnchor], ([interactive, selected]) => {
 
     <PuppetFigure :pose="pose" />
 
+    <g class="stage-markers" aria-hidden="true" pointer-events="none">
+      <g v-for="marker in markers" :key="marker.id">
+        <circle class="marker-origin" :cx="marker.x - 24" :cy="marker.startY" r="5" />
+        <path class="marker-goal" :transform="`translate(${marker.x + 24} ${marker.goalY})`" d="M0-7 7 0 0 7-7 0Z" />
+      </g>
+    </g>
+
     <g
       v-for="{ id, label, x } in strings"
       :key="id"
       class="anchor"
-      :class="{ 'is-selected': selectedAnchor === id, 'anchor--locked': !interactive }"
-      :role="interactive ? 'slider' : undefined"
+      :class="{ 'is-selected': selectedAnchor === id, 'is-grouped': groupSelection.includes(id), 'anchor--linked': linkedAnchors.includes(id), 'anchor--choosing': selectingGroup, 'anchor--locked': !interactive }"
+      :role="interactive ? (selectingGroup ? 'checkbox' : 'slider') : undefined"
       :tabindex="interactive ? 0 : undefined"
       :aria-label="interactive ? label : undefined"
       :aria-hidden="interactive ? undefined : true"
-      aria-orientation="vertical"
-      :aria-valuemin="-100"
-      :aria-valuemax="100"
-      :aria-valuenow="Math.round(-anchors[id] * 100)"
+      :aria-checked="selectingGroup ? groupSelection.includes(id) : undefined"
+      :aria-orientation="selectingGroup ? undefined : (walking && linkedAnchors.includes(id) ? 'horizontal' : 'vertical')"
+      :aria-valuemin="selectingGroup ? undefined : -100"
+      :aria-valuemax="selectingGroup ? undefined : 100"
+      :aria-valuenow="selectingGroup ? undefined : Math.round(-anchors[id] * 100)"
       @focus="selectedAnchor = id"
       @pointerdown="startDrag($event, id)"
+      @click="toggleGroupAnchor(id)"
       @keydown="moveWithKeyboard($event, id)"
     >
       <text :x="x" y="38" text-anchor="middle" aria-hidden="true">{{ label }}</text>
