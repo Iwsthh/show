@@ -40,9 +40,8 @@ const complete = computed(() => !!selected.value && (hint.value?.stepId ?? 0) >=
 const linkSuggestion = computed(() => {
   const technique = selected.value
   const stepId = hint.value?.stepId
-  return stepId !== undefined && technique && 'linkSuggestion' in technique.steps[stepId]
-    ? technique.steps[stepId].linkSuggestion
-    : undefined
+  const step = stepId !== undefined ? technique?.steps[stepId] : undefined
+  return step?.linkSuggestion
 })
 const interactive = computed(() => mode.value === 'practice' && !complete.value)
 const linkedAnchors = computed(() => groupMode.value === 'moving' ? groupSelection.value : emptyGroup)
@@ -326,7 +325,7 @@ onBeforeUnmount(() => {
               </svg>
               {{ mode === 'demo' ? '停止示范' : '观看示范' }}
             </button>
-            <button v-if="mode === 'practice'" class="reset-button" type="button" @click="startPractice">重置姿态</button>
+            <button v-if="mode === 'practice'" class="reset-button" type="button" @click="startPractice">重开本局</button>
             <button v-if="mode === 'practice'" class="reset-button stage-primary" type="button" @click="finishPractice">结束练习</button>
             <button v-else class="reset-button stage-primary" type="submit" form="technique-form" :aria-busy="mode === 'loading'" :disabled="mode === 'loading'">
               {{ mode === 'loading' ? '加载中…' : mode === 'result' ? '再练一次' : '开始练习' }}

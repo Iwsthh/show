@@ -1,8 +1,5 @@
 import { strings, type Anchors } from './stage'
-import { clasp, restingHands, standingFeet, upright, type Technique } from './techniques'
-
-const restingTolerance = 0.13
-const motionTolerance = 0.19
+import type { Technique, TechniqueCriteria } from './techniques'
 
 interface ScoreSample {
   synchronization: number
@@ -57,14 +54,14 @@ export function createPractice(technique: Technique) {
 
 export type PracticeSession = ReturnType<typeof createPractice>
 
-function within(value: number, target: number, tolerance = restingTolerance) {
+function within(value: number, target: number, tolerance: number) {
   return Math.abs(value - target) <= tolerance
 }
 
-function matches(anchors: Anchors, targets: Partial<Anchors>) {
+function matches(anchors: Anchors, targets: Partial<Anchors>, criteria: TechniqueCriteria) {
   return strings.every(({ id }) => {
     const target = targets[id]
-    return target === undefined || within(anchors[id], target, target === 0 ? restingTolerance : motionTolerance)
+    return target === undefined || within(anchors[id], target, target === 0 ? criteria.tolerances.resting : criteria.tolerances.motion)
   })
 }
 
@@ -72,7 +69,7 @@ function closeness(error: number, scale: number) {
   return Math.round(100 * Math.max(0, 1 - error / scale))
 }
 
-function posture(anchors: Anchors, targets: Partial<Anchors>, action: string) {
+function posture(anchors: Anchors, targets: Partial<Anchors>, action: string, criteria: TechniqueCriteria) {
   let count = 0
   let error = 0
   let largestError = 0
@@ -89,18 +86,18 @@ function posture(anchors: Anchors, targets: Partial<Anchors>, action: string) {
       poseAdvice = `${action}时，${label}偏${difference < 0 ? '高，请稍微下放' : '低，请稍微上提'}。`
     }
   }
-  const poseAccuracy = closeness(error / count, 0.65)
+  const poseAccuracy = closeness(error / count, criteria.poseErrorScale)
   return { poseAccuracy, poseAdvice: poseAccuracy < 100 ? poseAdvice : undefined }
 }
 
-function supportHint(anchors: Anchors) {
-  if (!within(anchors.leftFoot, 0)) return '请让左脚着地，将左脚线调回目标位置。'
-  if (!within(anchors.rightFoot, 0)) return '请让右脚着地，将右脚线调回目标位置。'
+function supportHint(anchors: Anchors, targets: Pick<Anchors, 'leftFoot' | 'rightFoot'>, criteria: TechniqueCriteria) {
+  if (!within(anchors.leftFoot, targets.leftFoot, criteria.tolerances.resting)) return '请让左脚着地，将左脚线调回目标位置。'
+  if (!within(anchors.rightFoot, targets.rightFoot, criteria.tolerances.resting)) return '请让右脚着地，将右脚线调回目标位置。'
   return ''
 }
 
-function shouldersBalanced(anchors: Anchors) {
-  return within(anchors.leftShoulder, anchors.rightShoulder)
+function shouldersBalanced(anchors: Anchors, criteria: TechniqueCriteria) {
+  return within(anchors.leftShoulder, anchors.rightShoulder, criteria.tolerances.shoulderBalance)
 }
 
 function storeStep(session: PracticeSession, sample: ScoredStep) {
@@ -115,25 +112,28 @@ function arrivalTime(inRange: boolean, previous: number | null, elapsed: number)
 
 function trackHands(session: PracticeSession, targets: Pick<Anchors, 'leftHand' | 'rightHand'>, elapsed: number) {
   const { anchors, metrics: { phase } } = session
-  phase.leftHandAt = arrivalTime(within(anchors.leftHand, targets.leftHand, motionTolerance), phase.leftHandAt, elapsed)
-  phase.rightHandAt = arrivalTime(within(anchors.rightHand, targets.rightHand, motionTolerance), phase.rightHandAt, elapsed)
+  const tolerance = session.technique.criteria.tolerances.motion
+  phase.leftHandAt = arrivalTime(within(anchors.leftHand, targets.leftHand, tolerance), phase.leftHandAt, elapsed)
+  phase.rightHandAt = arrivalTime(within(anchors.rightHand, targets.rightHand, tolerance), phase.rightHandAt, elapsed)
 }
 
-function assessStanding(session: PracticeSession, elapsed: number, holdMs: number) {
+function assessStanding(session: PracticeSession, elapsed: number, technique: Extract<Technique, { id: 'stand' }>) {
   const { anchors, metrics } = session
-  const targets = { ...standingFeet, leftShoulder: 0, rightShoulder: 0 }
+  const { criteria } = technique
+  const { holdMs } = criteria
+  const targets = technique.steps[0].targets
   const shoulderDifference = anchors.leftShoulder - anchors.rightShoulder
-  const problem = supportHint(anchors)
-  if (problem || !matches(anchors, targets) || !shouldersBalanced(anchors)) {
+  const problem = supportHint(anchors, targets, criteria)
+  if (problem || !matches(anchors, targets, criteria) || !shouldersBalanced(anchors, criteria)) {
     metrics.holdStartedAt = null
     session.currentStep = 0
     if (problem) return problem
-    if (shouldersBalanced(anchors)) return '请将两根肩线调回目标位置，让躯干保持直立。'
+    if (shouldersBalanced(anchors, criteria)) return '请将两根肩线调回目标位置，让躯干保持直立。'
     return shoulderDifference < 0 ? '左肩偏高，请微调左肩线。' : '右肩偏高，请微调右肩线。'
   }
 
-  const synchronization = closeness((Math.abs(anchors.leftFoot - anchors.rightFoot) + Math.abs(shoulderDifference)) / 2, 0.55)
-  const sample = posture(anchors, targets, '保持站姿')
+  const synchronization = closeness((Math.abs(anchors.leftFoot - anchors.rightFoot) + Math.abs(shoulderDifference)) / 2, criteria.balanceErrorScale)
+  const sample = posture(anchors, targets, '保持站姿', criteria)
   const best = metrics.steps[0]
   if (!best || sample.poseAccuracy > best.poseAccuracy) {
     const footDifference = Math.abs(anchors.leftFoot - anchors.rightFoot)
@@ -152,64 +152,71 @@ function assessStanding(session: PracticeSession, elapsed: number, holdMs: numbe
   return `姿态已对齐，请保持 ${Math.ceil(Math.max(0, holdMs - held) / 1000)} 秒。`
 }
 
-function assessSalute(session: PracticeSession, elapsed: number, synchronizationMs: number) {
+function assessSalute(session: PracticeSession, elapsed: number, technique: Extract<Technique, { id: 'salute' }>) {
   const { anchors, currentStep, metrics: { phase } } = session
-  const problem = supportHint(anchors)
+  const { criteria } = technique
+  const { head, leftShoulder, rightShoulder, leftFoot, rightFoot, leftHand, rightHand } = technique.steps[2].targets
+  const upright = { head, leftShoulder, rightShoulder }
+  const restingHands = { leftHand, rightHand }
+  const clasp = { leftHand: technique.steps[0].targets.leftHand, rightHand: technique.steps[0].targets.rightHand }
+  const problem = supportHint(anchors, { leftFoot, rightFoot }, criteria)
   if (problem) {
     phase.leftHandAt = null
     phase.rightHandAt = null
     phase.upright = false
     return problem
   }
-  const { name, targets } = session.technique.steps[currentStep]
+  const { name, targets } = technique.steps[currentStep]
 
   if (currentStep === 0) {
     trackHands(session, clasp, elapsed)
     if (phase.leftHandAt === null) return '请上提左手线，让左手靠到胸前。'
     if (phase.rightHandAt === null) return '请上提右手线，让右手靠到胸前。'
-    if (!matches(anchors, upright) || !shouldersBalanced(anchors)) return '请保持拱手，并将头线和双肩线调回直立。'
+    if (!matches(anchors, upright, criteria) || !shouldersBalanced(anchors, criteria)) return '请保持拱手，并将头线和双肩线调回直立。'
     const delay = Math.abs(phase.leftHandAt - phase.rightHandAt)
-    const synchronization = closeness(Math.max(0, delay - 350), synchronizationMs)
+    const synchronization = closeness(Math.max(0, delay - criteria.synchronizationGraceMs), criteria.synchronizationMs)
     storeStep(session, {
       synchronization,
       synchronizationAdvice: synchronization < 100
         ? `拱手时，${phase.leftHandAt > phase.rightHandAt ? '左手' : '右手'}到位偏晚，请让双手更接近同时合拢。`
         : undefined,
-      ...posture(anchors, targets, name),
+      ...posture(anchors, targets, name, criteria),
     })
     return ''
   }
 
   if (currentStep === 1) {
-    if (!matches(anchors, clasp)) return '躬身前请保持双手合于胸前。'
-    if (!matches(anchors, targets) || !shouldersBalanced(anchors)) {
-      if (anchors.head > 0.7 + motionTolerance) return '躬身幅度过大，请稍微收回头线。'
-      if (!shouldersBalanced(anchors)) return '躬身时请让两侧肩线保持平衡。'
+    if (!matches(anchors, clasp, criteria)) return '躬身前请保持双手合于胸前。'
+    if (!matches(anchors, targets, criteria) || !shouldersBalanced(anchors, criteria)) {
+      if (anchors.head > technique.steps[1].targets.head + criteria.tolerances.motion) return '躬身幅度过大，请稍微收回头线。'
+      if (!shouldersBalanced(anchors, criteria)) return '躬身时请让两侧肩线保持平衡。'
       return '继续保持拱手，将头线和双肩线下放到躬身目标。'
     }
-    storeStep(session, { synchronization: 0, ...posture(anchors, targets, name) })
+    storeStep(session, { synchronization: 0, ...posture(anchors, targets, name, criteria) })
     return ''
   }
 
-  if (!matches(anchors, upright) || !shouldersBalanced(anchors)) {
+  if (!matches(anchors, upright, criteria) || !shouldersBalanced(anchors, criteria)) {
     phase.upright = false
-    return matches(anchors, clasp) ? '请保持拱手，把头线和肩线调回直立。' : '请恢复拱手姿势，身体回正后再放下双手。'
+    return matches(anchors, clasp, criteria) ? '请保持拱手，把头线和肩线调回直立。' : '请恢复拱手姿势，身体回正后再放下双手。'
   }
   if (!phase.upright) {
-    if (!matches(anchors, clasp)) return '请先恢复拱手姿势，再放下双手完成施礼。'
+    if (!matches(anchors, clasp, criteria)) return '请先恢复拱手姿势，再放下双手完成施礼。'
     phase.upright = true
   }
-  if (!matches(anchors, restingHands)) return '身体已回正，请把双手放回体侧。'
-  storeStep(session, { synchronization: 0, ...posture(anchors, targets, name) })
+  if (!matches(anchors, restingHands, criteria)) return '身体已回正，请把双手放回体侧。'
+  storeStep(session, { synchronization: 0, ...posture(anchors, targets, name, criteria) })
   return ''
 }
 
 function assessWalking(session: PracticeSession, elapsed: number, technique: Extract<Technique, { id: 'walk' }>) {
   const { anchors, currentStep, metrics: { phase } } = session
+  const { criteria } = technique
+  const restingPose = technique.steps[technique.steps.length - 1].targets
   const { name, targets } = technique.steps[currentStep]
   const mismatch = strings.find(({ id }) => {
     const headOrShoulder = id === 'head' || id === 'leftShoulder' || id === 'rightShoulder'
-    const tolerance = headOrShoulder ? 0.09 : targets[id] === 0 ? restingTolerance : motionTolerance
+    const tolerance = headOrShoulder ? criteria.headAndShoulderTolerance : targets[id] === 0 ? criteria.tolerances.resting : criteria.tolerances.motion
     return !within(anchors[id], targets[id], tolerance)
   })
   const adjustment = mismatch
@@ -217,13 +224,13 @@ function assessWalking(session: PracticeSession, elapsed: number, technique: Ext
     : ''
 
   if (currentStep === technique.steps.length - 1) {
-    if (mismatch || !shouldersBalanced(anchors)) {
+    if (mismatch || !shouldersBalanced(anchors, criteria)) {
       phase.stableAt = null
-      return supportHint(anchors) || adjustment || '请让两根肩线回到中位，保持双肩平衡。'
+      return supportHint(anchors, restingPose, criteria) || adjustment || '请让两根肩线回到中位，保持双肩平衡。'
     }
     phase.stableAt ??= elapsed
     if (elapsed - phase.stableAt < technique.criteria.standMs) return '双脚已着地，请保持站稳。'
-    storeStep(session, { synchronization: 0, ...posture(anchors, targets, name) })
+    storeStep(session, { synchronization: 0, ...posture(anchors, targets, name, criteria) })
     return ''
   }
 
@@ -235,9 +242,9 @@ function assessWalking(session: PracticeSession, elapsed: number, technique: Ext
   const handName = left ? '右手' : '左手'
   const supportName = left ? '右脚' : '左脚'
   const liftTarget = targets[movingFoot]
-  const footDown = within(anchors[movingFoot], 0)
+  const footDown = within(anchors[movingFoot], restingPose[movingFoot], criteria.tolerances.resting)
 
-  if (!within(anchors[supportFoot], 0)) {
+  if (!within(anchors[supportFoot], restingPose[supportFoot], criteria.tolerances.resting)) {
     if (landing) {
       session.currentStep -= 1
       session.metrics.steps.length = session.currentStep
@@ -250,9 +257,14 @@ function assessWalking(session: PracticeSession, elapsed: number, technique: Ext
   phase.blocked = false
 
   if (landing) {
+    if (!shouldersBalanced(anchors, criteria)) {
+      return anchors.leftShoulder < anchors.rightShoulder
+        ? '左肩偏高，请稍微下放左肩线。'
+        : '右肩偏高，请稍微下放右肩线。'
+    }
     if (mismatch) return adjustment
     session.metrics.completedSteps += 1
-    storeStep(session, { synchronization: 0, ...posture(anchors, targets, name) })
+    storeStep(session, { synchronization: 0, ...posture(anchors, targets, name, criteria) })
     return ''
   }
 
@@ -260,10 +272,10 @@ function assessWalking(session: PracticeSession, elapsed: number, technique: Ext
     session.metrics.phase = newPhase()
     return `请让${footName}、${handName}、头线和双肩线都到位，再落脚。`
   }
-  phase.attemptedLift ||= anchors[movingFoot] < -restingTolerance
+  phase.attemptedLift ||= anchors[movingFoot] < restingPose[movingFoot] - criteria.tolerances.resting
   if (phase.strideDelay === null) {
     trackHands(session, targets, elapsed)
-    phase.liftAt = arrivalTime(within(anchors[movingFoot], liftTarget, motionTolerance), phase.liftAt, elapsed)
+    phase.liftAt = arrivalTime(within(anchors[movingFoot], liftTarget, criteria.tolerances.motion), phase.liftAt, elapsed)
     const handAt = left ? phase.rightHandAt : phase.leftHandAt
     if (phase.liftAt !== null && handAt !== null) {
       phase.strideDelay = handAt - phase.liftAt
@@ -272,13 +284,13 @@ function assessWalking(session: PracticeSession, elapsed: number, technique: Ext
   if (mismatch) return adjustment
 
   const handDelay = phase.strideDelay ?? 0
-  const synchronization = closeness(Math.max(0, Math.abs(handDelay) - 400), technique.criteria.synchronizationMs)
+  const synchronization = closeness(Math.max(0, Math.abs(handDelay) - criteria.synchronizationGraceMs), criteria.synchronizationMs)
   storeStep(session, {
     synchronization,
     synchronizationAdvice: synchronization < 100
       ? `${name}时，${handDelay > 0 ? `${handName}前摆偏晚` : `${footName}抬脚偏晚`}，请让手脚更接近同时到位。`
       : undefined,
-    ...posture(anchors, targets, name),
+    ...posture(anchors, targets, name, criteria),
   })
   return ''
 }
@@ -290,8 +302,8 @@ export function evaluatePractice(session: PracticeSession, elapsedMs: number): P
 
   let message: string
   switch (technique.id) {
-    case 'stand': message = assessStanding(session, elapsedMs, technique.criteria.holdMs); break
-    case 'salute': message = assessSalute(session, elapsedMs, technique.criteria.synchronizationMs); break
+    case 'stand': message = assessStanding(session, elapsedMs, technique); break
+    case 'salute': message = assessSalute(session, elapsedMs, technique); break
     case 'walk': message = assessWalking(session, elapsedMs, technique); break
   }
   const stepId = session.currentStep
@@ -300,7 +312,7 @@ export function evaluatePractice(session: PracticeSession, elapsedMs: number): P
 
   let targetAnchors: Partial<Anchors> = technique.steps[stepId].targets
   if (technique.id === 'salute' && stepId === 2 && !session.metrics.phase.upright) {
-    targetAnchors = { ...standingFeet, ...upright, ...clasp }
+    targetAnchors = technique.steps[0].targets
   }
   return { stepId, targetAnchors, message }
 }
@@ -309,7 +321,7 @@ export function scorePractice(session: PracticeSession, hint: PracticeHint): Sco
   const { technique, currentStep, metrics } = session
   const sum = (key: keyof ScoreSample) => metrics.steps.reduce((total, sample) => total + sample[key], 0)
   const standing = technique.id === 'stand'
-  const synchronizationCount = technique.id === 'walk' ? 2 : 1
+  const synchronizationCount = technique.criteria.synchronizationSamples
   const poseCount = standing ? 1 : technique.steps.length
   const synchronization = Math.round(sum('synchronization') / synchronizationCount)
   const poseAccuracy = Math.round(sum('poseAccuracy') / poseCount)
@@ -333,5 +345,6 @@ export function scorePractice(session: PracticeSession, hint: PracticeHint): Sco
   }
   if (!feedback.length) feedback.push('已按顺序完成本次动作。可以再练一次，让动作更平稳。')
 
-  return { total: Math.round(synchronization * 0.3 + timing * 0.4 + poseAccuracy * 0.3), synchronization, timing, poseAccuracy, feedback }
+  const weights = technique.criteria.totalWeights
+  return { total: Math.round(synchronization * weights.synchronization + timing * weights.timing + poseAccuracy * weights.poseAccuracy), synchronization, timing, poseAccuracy, feedback }
 }

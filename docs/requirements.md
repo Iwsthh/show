@@ -37,7 +37,12 @@ flowchart TD
     demo --> practice
     practice --> input["操作提线并接收提示"]
     input -->|继续练习| input
-    input -->|结束本局| score["查看评分与评语"]
+    input -->|提前手动结束| score["查看评分与评语"]
+    input -->|全部动作达标| locked["达标后锁定锚点"]
+    locked --> finish["手动点击结束练习"]
+    finish --> score
+    input -->|重开本局| practice
+    locked -->|重开本局| practice
     score -->|再练一次| practice
     score -->|切换技法| select
 ```

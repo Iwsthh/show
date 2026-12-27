@@ -22,6 +22,13 @@ const rightStride = { ...initialAnchors(), rightFoot: -0.7, leftHand: -0.7, head
 const landing = { ...initialAnchors(), head: 0.2, leftShoulder: 0.2, rightShoulder: 0.2 }
 const stepDistance = 56
 
+const commonCriteria = {
+  tolerances: { resting: 0.13, motion: 0.19, shoulderBalance: 0.13 },
+  poseErrorScale: 0.65,
+  totalWeights: { synchronization: 0.3, timing: 0.4, poseAccuracy: 0.3 },
+  synchronizationSamples: 1,
+} as const
+
 export const techniques = [
   {
     id: 'stand',
@@ -39,7 +46,7 @@ export const techniques = [
         linkSuggestion: '左脚线＋右脚线，一起保持着地；左肩线＋右肩线，一起保持同一高度。',
       },
     ],
-    criteria: { holdMs: 2000 },
+    criteria: { ...commonCriteria, holdMs: 2000, balanceErrorScale: 0.55 },
     demoKeyframes: [
       frame(0, { leftFoot: -0.36, rightFoot: -0.36 }),
       frame(1100),
@@ -67,7 +74,7 @@ export const techniques = [
         linkSuggestion: '头线＋左肩线＋右肩线，一起上提回中位；左手线＋右手线，一起下放回体侧。',
       },
     ],
-    criteria: { synchronizationMs: 1400 },
+    criteria: { ...commonCriteria, synchronizationMs: 1400, synchronizationGraceMs: 350 },
     demoKeyframes: [
       frame(0),
       frame(1050, clasp),
@@ -108,7 +115,15 @@ export const techniques = [
         instruction: '上提头线、左肩线和右肩线至中位，双手线、双脚线保持中位，站稳约半秒。',
       },
     ],
-    criteria: { synchronizationMs: 2000, stepDistance, standMs: 550 },
+    criteria: {
+      ...commonCriteria,
+      synchronizationSamples: 2,
+      synchronizationMs: 2000,
+      synchronizationGraceMs: 400,
+      headAndShoulderTolerance: 0.09,
+      stepDistance,
+      standMs: 550,
+    },
     demoKeyframes: [
       frame(0),
       frame(850, leftStride),
@@ -127,6 +142,7 @@ export const techniques = [
 
 export type Technique = (typeof techniques)[number]
 export type TechniqueId = Technique['id']
+export type TechniqueCriteria = Technique['criteria']
 
 export function sampleDemo(keyframes: readonly Keyframe[], elapsedMs: number): Keyframe {
   const nextIndex = keyframes.findIndex((keyframe) => keyframe.elapsedMs > elapsedMs)
